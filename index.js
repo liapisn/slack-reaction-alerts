@@ -1,19 +1,20 @@
+// Local: Socket Mode, so no public URL is needed. `npm start`
 import bolt from '@slack/bolt';
-import { shouldNotify, alertMessage } from './filter.js';
+import { shouldNotify, alertMessage, parseUserIds } from './core.js';
 
 const { SLACK_BOT_TOKEN, SLACK_APP_TOKEN, SLACK_USER_ID } = process.env;
 if (!SLACK_BOT_TOKEN || !SLACK_APP_TOKEN || !SLACK_USER_ID) {
   throw new Error('Set SLACK_BOT_TOKEN, SLACK_APP_TOKEN and SLACK_USER_ID');
 }
+const userIds = parseUserIds(SLACK_USER_ID);
 
 const app = new bolt.App({ token: SLACK_BOT_TOKEN, appToken: SLACK_APP_TOKEN, socketMode: true });
 
-// reaction_added arrives as a user event, so it covers every conversation SLACK_USER_ID is in.
+// reaction_added arrives as a user event: it covers every conversation the installers are in.
 app.event('reaction_added', async ({ event, client, logger }) => {
-  if (!shouldNotify(event, SLACK_USER_ID)) return;
+  if (!shouldNotify(event, userIds)) return;
   try {
-    // Posting to a user ID lands in the app's DM, which Slack pushes to mobile.
-    await client.chat.postMessage(alertMessage(event, SLACK_USER_ID));
+    await client.chat.postMessage(alertMessage(event));
   } catch (err) {
     logger.error('Failed to send reaction alert', err);
   }

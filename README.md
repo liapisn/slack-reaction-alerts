@@ -1,82 +1,110 @@
 # slack-reaction-alerts
 
 Slack never sends a push notification when someone reacts to your message. This app
-listens for `reaction_added` on your behalf and DMs you
-"@Maria reacted :fire: to your message", which Slack pushes to your phone.
+listens for `reaction_added` and DMs you "@Maria reacted :fire: to your message", which
+Slack *does* push to your phone.
 
-It uses Socket Mode, so it needs no public URL: run it on any always-on machine.
+There are three ways to run it, all sharing the same logic in [`core.js`](core.js):
 
-## Setup (once per person)
+| | Runs on | Needs | Best for |
+|---|---|---|---|
+| [Local](#1-local) | your machine (`npm start`) | nothing but Node 20+ | trying it out |
+| [Vercel](#2-vercel) | a Vercel function | a Vercel account | always on, deploys on push |
+| [AWS Lambda](#3-aws-lambda) | Lambda + HTTP API | AWS credentials | always on, inside AWS |
+
+All of them cost nothing at this volume (one tiny call per reaction).
+
+## Create the Slack app (all versions)
 
 1. https://api.slack.com/apps → **Create New App** → **From a manifest** → pick the
    workspace → paste [`manifest.yml`](manifest.yml).
-2. **Basic Information → App-Level Tokens** → generate one with `connections:write`.
-   That's `SLACK_APP_TOKEN`.
-3. **Install App** → install to the workspace (an admin may need to approve it).
-   Copy the **Bot User OAuth Token** as `SLACK_BOT_TOKEN`. The user token isn't needed
-   at runtime: installing is what subscribes the app to your reactions.
-4. Your member ID (profile → ⋮ → **Copy member ID**) is `SLACK_USER_ID`.
-5. `cp .env.example .env`, fill it in, then:
+2. **Install App** → **Install to workspace** → **Allow** (an admin may need to approve).
+   Copy the **Bot User OAuth Token** (`xoxb-…`) as `SLACK_BOT_TOKEN`. You can ignore the
+   User OAuth Token: installing is what subscribes the app to *your* reactions.
+3. Your member ID (Slack profile → ⋮ → **Copy member ID**) is `SLACK_USER_ID`.
+4. `cp .env.example .env` and fill in what your version needs (the file says which).
+5. On your phone: Slack → **Preferences → Notifications** → let mobile notifications
+   through **even when you're active on desktop**, or Slack holds them back while you're at
+   your computer.
+
+## 1. Local
+
+Uses Socket Mode: the app opens its own connection to Slack, so no public URL is needed.
+It only runs while your machine is awake.
+
+1. Slack app → **Basic Information → App-Level Tokens** → generate one with
+   `connections:write` (any name). That's `SLACK_APP_TOKEN`.
+2. Make sure **Socket Mode** is on (the manifest turns it on).
+3. Run it:
 
    ```bash
    npm install
    npm start
    ```
 
-6. On your phone: Slack → **Preferences → Notifications** → set mobile notifications to
-   send **even when you're active on desktop**, or Slack holds them back while you're at
-   your computer.
+## 2. Vercel
 
-Each person installs their own copy: the app only watches the user who installed it.
+Slack calls `POST /api/slack/events` ([`api/slack/events.js`](api/slack/events.js)) for
+each reaction.
 
-## Rolling it out to everyone
+1. Import the repo in Vercel (**Add New → Project**). No build settings needed.
+2. **Settings → Environment Variables** (Production, mark them Sensitive):
+   `SLACK_SIGNING_SECRET` (Slack app → **Basic Information → App Credentials**),
+   `SLACK_BOT_TOKEN`, `SLACK_USER_ID`. Tip: paste your `.env` into the first Key field.
+3. Deploy, then do [Point Slack at the URL](#point-slack-at-the-url) with
+   `https://<your-project>.vercel.app/api/slack/events`.
 
-Today it's a one-person setup: one app, running on one laptop, watching the one
-`SLACK_USER_ID`. To make it something anyone at the company can switch on:
+If the project has Vercel Authentication on production, Slack gets a login page and the URL
+won't verify: keep protection to preview deployments only.
 
-**1. One shared app instead of one app per person.**
-Keep the single "Reaction Alerts" app. Each person authorizes it for themselves
-through Slack's OAuth (a "Turn on reaction alerts" link). That grants the user-level
-`reactions:read` permission for *them*. The bot token stays the same for everyone.
+## 3. AWS Lambda
 
-**2. Remember who opted in.**
-Once several people have authorized it, Slack sends a reaction event whenever *any*
-of them can see the reaction. The app must DM only `item_user`, and only if that person
-opted in, or it would DM people who never installed it. So it needs a small store
-of opted-in user IDs:
+Slack calls `POST /slack/events` on an HTTP API in front of
+[`lambda/handler.js`](lambda/handler.js). Deployed with Serverless Framework v3
+([`serverless.yml`](serverless.yml)), which reads the secrets from your `.env`.
 
-- Add the ID in the OAuth callback (after exchanging the code with `oauth.v2.access`).
-  The user token itself never has to be stored, because nothing calls the API with it.
-- Remove it on the `tokens_revoked` event, which Slack sends when someone removes the
-  app from their account. That's the off switch. Muting the DM also works.
+1. Fill `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` and `SLACK_USER_ID` in `.env`.
+2. With AWS credentials in your shell:
 
-**3. Host it on Vercel (HTTP events instead of Socket Mode).**
-Socket Mode keeps a WebSocket open, which serverless can't do, so switch to the
-Events API:
+   ```bash
+   npx serverless@3 deploy --region eu-north-1
+   ```
 
-- In the manifest, set `socket_mode_enabled: false` and add
-  `event_subscriptions.request_url: https://<app>.vercel.app/api/slack/events`, plus
-  `tokens_revoked` under `bot_events` and
-  `oauth_config.redirect_urls: [https://<app>.vercel.app/api/slack/oauth]`.
-- `api/slack/events`: check the `X-Slack-Signature` header with the signing secret,
-  answer the one-time `url_verification` challenge, ignore retries
-  (`X-Slack-Retry-Num`), run `shouldNotify` and post the DM. Slack needs a reply
-  within 3 seconds, and one `chat.postMessage` fits easily.
-- `api/slack/oauth`: exchange the code, save the user ID, redirect to the app's DM.
-- Storage: Upstash Redis from the Vercel Marketplace (one set of user IDs) is plenty.
-- Env vars: `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `SLACK_CLIENT_ID`,
-  `SLACK_CLIENT_SECRET`, plus the Redis URL/token. `SLACK_APP_TOKEN` and
-  `SLACK_USER_ID` go away.
+   (Any region works; the default is `us-east-1`.) It prints the endpoint.
+3. Do [Point Slack at the URL](#point-slack-at-the-url) with that endpoint, e.g.
+   `https://abc123.execute-api.eu-north-1.amazonaws.com/slack/events`.
 
-**4. Before launch.**
+Secrets end up as Lambda environment variables (encrypted at rest). To change one, edit
+`.env` and deploy again.
 
-- A workspace admin approves the app once, so people don't each have to request it.
-- Regenerate the bot token and app token that were used during the laptop test.
-- Post the opt-in link somewhere people will find it, with the one-line tip about
-  mobile notifications (step 6 above).
+## Point Slack at the URL
 
-## Notes
+For Vercel and Lambda, in the Slack app:
 
-- Only reactions by other people on messages you wrote trigger a DM. Removed reactions
-  are ignored.
-- `npm test` covers the filter and the message link.
+1. **Socket Mode** → off.
+2. **Event Subscriptions** → **Enable Events** on → paste the URL into **Request URL**. It
+   should show **Verified**. `reaction_added` stays under *events on behalf of users*.
+3. **Save Changes**, and reinstall if Slack asks.
+
+Slack sends events to one place at a time: Socket Mode on means the local version, off means
+the request URL. If the URL won't verify, the signing secret is almost always the culprit.
+
+## Adding people
+
+1. Add their member ID to `SLACK_USER_ID`, comma-separated: `U111,U222,U333`.
+   Then restart (local), redeploy (Vercel), or deploy again (Lambda).
+2. They install the app for themselves, or Slack never sends the app their reactions:
+   add them under **Collaborators** in the Slack app, then they open it and click
+   **Install App → Install to workspace**.
+
+Each person only gets alerts for their own messages. To stop, they mute the DM or remove
+the app from their account, and you take them off the list.
+
+## Files
+
+- `core.js`: the filter, the DM, Slack signature checks, and the Events API handler.
+- `index.js`: local (Socket Mode, uses `@slack/bolt`).
+- `api/slack/events.js`: Vercel entry point.
+- `lambda/handler.js` + `serverless.yml`: Lambda entry point and deploy config.
+- `manifest.yml`: the Slack app definition.
+- `npm test`: tests for `core.js` (run in GitHub Actions on every push).
