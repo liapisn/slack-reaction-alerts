@@ -13,6 +13,11 @@ oauth_config:
   scopes:
     user:
       - reactions:read
+      # To quote the reacted-to message in the DM (optional; see README).
+      - channels:history
+      - groups:history
+      - im:history
+      - mpim:history
     bot:
       - chat:write
 settings:

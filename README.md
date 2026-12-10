@@ -1,8 +1,9 @@
 # slack-reaction-alerts
 
 Slack never sends a push notification when someone reacts to your message. This app
-listens for `reaction_added` and DMs you "@Maria reacted :fire: to your message", which
-Slack *does* push to your phone.
+listens for `reaction_added` and DMs you "@Maria reacted :fire: to “Lunch at 1?”", which
+Slack *does* push to your phone. It can quote the message and show its image
+([optional](#quoting-the-message-optional)).
 
 Written in TypeScript and run with [Bun](https://bun.sh), which runs `.ts` directly: no
 build step locally. There are three ways to run it, all sharing the same logic in
@@ -94,6 +95,26 @@ For Vercel and Lambda, in the Slack app:
 
 Slack sends events to one place at a time: Socket Mode on means the local version, off means
 the request URL. If the URL won't verify, the signing secret is almost always the culprit.
+
+## Quoting the message (optional)
+
+By default the DM only links to the message. To also quote it (up to 150 characters) and
+show its image if it's a photo, the app reads the message with the author's own token,
+since the bot isn't a member of their channels.
+
+1. The manifest already asks for the user scopes this needs: `channels:history`,
+   `groups:history`, `im:history`, `mpim:history`. If your app was created from an older
+   manifest, add them under **OAuth & Permissions → User Token Scopes** and reinstall.
+2. Copy each person's **User OAuth Token** (`xoxp-…`, shown on **Install App** after they
+   install) into `SLACK_USER_TOKENS`: `U111=xoxp-…,U222=xoxp-…`.
+
+What to know before turning it on:
+- Those scopes let the app read every conversation the person is in. It only ever reads
+  the one message that got the reaction, but the tokens are as sensitive as a password:
+  keep them in the env vars/secrets, never in the repo.
+- People without a token in the list still get alerts, just without the quote.
+- Slack only renders the image if the bot can see the file; if it can't, the DM is sent
+  without the image.
 
 ## Adding people
 

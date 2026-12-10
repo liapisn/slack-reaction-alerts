@@ -35,20 +35,109 @@ export const shouldNotify = (event: MaybeReaction, userIds: string[]): boolean =
 export const messageLink = ({ channel, ts }: { channel: string; ts: string }): string =>
   `https://slack.com/archives/${channel}/p${ts.replace('.', '')}`;
 
+// SLACK_USER_TOKENS maps people to their own user tokens: `U111=xoxp-…,U222=xoxp-…`.
+// Optional: with a token the DM quotes the message; without one it just links to it.
+export const parseUserTokens = (value: string | undefined): Record<string, string> =>
+  Object.fromEntries(
+    String(value || '').split(',')
+      .map((pair) => pair.split('=').map((part) => part.trim()))
+      .filter(([id, token]) => id && token),
+  );
+
+export interface SlackMessage {
+  ts: string;
+  text?: string;
+  files?: { id: string; name?: string; mimetype?: string }[];
+}
+
+// Reads the reacted-to message with the author's own token: the bot isn't in their channels.
+// conversations.replies finds both top-level messages and thread replies by ts.
+export async function fetchMessage(
+  userToken: string,
+  channel: string,
+  ts: string,
+): Promise<SlackMessage | undefined> {
+  const params = new URLSearchParams({
+    channel, ts, oldest: ts, latest: ts, inclusive: 'true', limit: '2',
+  });
+  const res = await fetch(`https://slack.com/api/conversations.replies?${params}`, {
+    headers: { authorization: `Bearer ${userToken}` },
+  });
+  const result = (await res.json()) as { ok: boolean; error?: string; messages?: SlackMessage[] };
+  if (!result.ok) {
+    console.error('conversations.replies failed:', result.error);
+    return undefined;
+  }
+  return result.messages?.find((message) => message.ts === ts);
+}
+
+const MAX_QUOTE = 150;
+const truncate = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+
+// What the DM shows of the message: up to 150 characters of its text, and its first image.
+export function describeMessage(message: SlackMessage | undefined) {
+  const text = message?.text?.trim().replace(/\s+/g, ' ') ?? '';
+  const files = message?.files ?? [];
+  const image = files.find((file) => file.mimetype?.startsWith('image/'));
+  return {
+    quote: text ? truncate(text, MAX_QUOTE) : '',
+    image,
+    // What to call it in the notification when there's no text to quote.
+    noun: image ? 'photo' : files.length ? 'file' : 'message',
+  };
+}
+
 // The DM to the message's author. Posting to a user ID lands in the app's DM, which Slack
 // pushes to mobile; `text` is what the notification shows.
-export const alertMessage = (event: ReactionEvent) => {
+export const alertMessage = (event: ReactionEvent, message?: SlackMessage) => {
   const who = `<@${event.user}> reacted :${event.reaction}:`;
+  const { quote, image, noun } = describeMessage(message);
+  const link = messageLink(event.item);
+  const blocks: object[] = [{
+    type: 'section',
+    text: { type: 'mrkdwn', text: `${who} to <${link}|your ${noun}>` },
+  }];
+  if (quote) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `> ${quote}` } });
+  if (image) {
+    blocks.push({ type: 'image', slack_file: { id: image.id }, alt_text: image.name || 'image' });
+  }
   return {
     channel: event.item_user,
-    text: `${who} to your message`,
-    blocks: [{
-      type: 'section',
-      text: { type: 'mrkdwn', text: `${who} to <${messageLink(event.item)}|your message>` },
-    }],
+    text: quote ? `${who} to “${truncate(quote, 80)}”` : `${who} to your ${noun}`,
+    blocks,
     unfurl_links: false,
   };
 };
+
+async function postMessage(botToken: string, message: object) {
+  const res = await fetch('https://slack.com/api/chat.postMessage', {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${botToken}`,
+      'content-type': 'application/json; charset=utf-8',
+    },
+    body: JSON.stringify(message),
+  });
+  return (await res.json()) as { ok: boolean; error?: string };
+}
+
+// Sends the DM, quoting the message when the author's token is available.
+export async function sendAlert(botToken: string, event: ReactionEvent, userToken?: string) {
+  const message = userToken
+    ? await fetchMessage(userToken, event.item.channel, event.item.ts)
+    : undefined;
+  const alert = alertMessage(event, message);
+  let result = await postMessage(botToken, alert);
+  // Slack refuses an image block it can't render (e.g. a file the bot can't see): send without it.
+  if (!result.ok && result.error === 'invalid_blocks') {
+    result = await postMessage(botToken, {
+      ...alert,
+      blocks: alert.blocks.filter((block) => (block as { type: string }).type !== 'image'),
+    });
+  }
+  if (!result.ok) console.error('chat.postMessage failed:', result.error);
+}
 
 // Slack signs `v0:<timestamp>:<raw body>` with the app's signing secret.
 export function isFromSlack(
@@ -83,17 +172,10 @@ export async function handleSlackRequest(
   // A retry means Slack didn't see our first reply in time; that attempt already sent the DM.
   if (headers.get('x-slack-retry-num')) return { status: 200, body: 'ok' };
 
-  if (shouldNotify(payload.event, parseUserIds(env.SLACK_USER_ID))) {
-    const res = await fetch('https://slack.com/api/chat.postMessage', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${env.SLACK_BOT_TOKEN}`,
-        'content-type': 'application/json; charset=utf-8',
-      },
-      body: JSON.stringify(alertMessage(payload.event)),
-    });
-    const result = (await res.json()) as { ok: boolean; error?: string };
-    if (!result.ok) console.error('chat.postMessage failed:', result.error);
+  const event = payload.event as ReactionEvent;
+  if (shouldNotify(event, parseUserIds(env.SLACK_USER_ID))) {
+    const userToken = parseUserTokens(env.SLACK_USER_TOKENS)[event.item_user];
+    await sendAlert(env.SLACK_BOT_TOKEN ?? '', event, userToken);
   }
   return { status: 200, body: 'ok' };
 }

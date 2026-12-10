@@ -1,7 +1,10 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { shouldNotify, messageLink, parseUserIds, isFromSlack, handleSlackRequest } from './core.js';
+import {
+  shouldNotify, messageLink, parseUserIds, parseUserTokens, isFromSlack, handleSlackRequest,
+  alertMessage, describeMessage,
+} from './core.js';
 
 const ME = 'U_ME';
 const item = { type: 'message', channel: 'C1', ts: '1700000000.123456' };
@@ -55,4 +58,39 @@ test('answers the URL check and rejects unsigned requests', async () => {
   assert.deepEqual(await handleSlackRequest(headers(ts, sign(ts, body)), body, env),
     { status: 200, body: 'abc' });
   assert.equal((await handleSlackRequest(headers(ts, 'v0=nope'), body, env)).status, 401);
+});
+
+test('parses per-user tokens', () => {
+  assert.deepEqual(parseUserTokens(' U1=xoxp-a , U2=xoxp-b,bad,=x '), { U1: 'xoxp-a', U2: 'xoxp-b' });
+  assert.deepEqual(parseUserTokens(undefined), {});
+});
+
+const event = {
+  type: 'reaction_added', user: 'U_OTHER', reaction: 'fire', item_user: ME, item,
+};
+
+test('quotes the message text, shortened', () => {
+  const long = 'word '.repeat(60);
+  const alert = alertMessage(event, { ts: item.ts, text: `Lunch\n at   1?` });
+  assert.equal(alert.text, '<@U_OTHER> reacted :fire: to “Lunch at 1?”');
+  assert.deepEqual(alert.blocks[1], { type: 'section', text: { type: 'mrkdwn', text: '> Lunch at 1?' } });
+  assert.ok(describeMessage({ ts: item.ts, text: long }).quote.length <= 150);
+  assert.ok(describeMessage({ ts: item.ts, text: long }).quote.endsWith('…'));
+});
+
+test('shows the first image and calls it a photo', () => {
+  const photo = { ts: item.ts, files: [
+    { id: 'F_DOC', name: 'notes.pdf', mimetype: 'application/pdf' },
+    { id: 'F_IMG', name: 'team.png', mimetype: 'image/png' },
+  ] };
+  const alert = alertMessage(event, photo);
+  assert.equal(alert.text, '<@U_OTHER> reacted :fire: to your photo');
+  assert.deepEqual(alert.blocks.at(-1), { type: 'image', slack_file: { id: 'F_IMG' }, alt_text: 'team.png' });
+});
+
+test('falls back to a plain link without the message', () => {
+  const alert = alertMessage(event);
+  assert.equal(alert.text, '<@U_OTHER> reacted :fire: to your message');
+  assert.equal(alert.blocks.length, 1);
+  assert.equal(describeMessage({ ts: item.ts, files: [{ id: 'F1', mimetype: 'application/pdf' }] }).noun, 'file');
 });
