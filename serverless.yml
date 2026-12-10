@@ -7,28 +7,52 @@ frameworkVersion: '3'
 # Reads the same .env as the local version.
 useDotenv: true
 
+custom:
+  # One SecureString per person who turned alerts on, holding their user token.
+  tokensPrefix: /slack-reaction-alerts/${sls:stage}/users
+
 provider:
   name: aws
   runtime: nodejs22.x
   region: ${opt:region, 'us-east-1'}
-  # Slack wants a reply within 3 seconds; the work is one Slack API call.
+  # Slack wants a reply within 3 seconds; the work is a token lookup and two Slack calls.
   timeout: 10
   memorySize: 256
   environment:
     SLACK_SIGNING_SECRET: ${env:SLACK_SIGNING_SECRET}
     SLACK_BOT_TOKEN: ${env:SLACK_BOT_TOKEN}
-    SLACK_USER_ID: ${env:SLACK_USER_ID}
+    SLACK_CLIENT_ID: ${env:SLACK_CLIENT_ID, ''}
+    SLACK_CLIENT_SECRET: ${env:SLACK_CLIENT_SECRET, ''}
+    # Optional now that people sign up through /slack/install.
+    SLACK_USER_ID: ${env:SLACK_USER_ID, ''}
+    SLACK_USER_TOKENS: ${env:SLACK_USER_TOKENS, ''}
+    TOKENS_SSM_PREFIX: ${self:custom.tokensPrefix}
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - ssm:GetParameter
+            - ssm:PutParameter
+            - ssm:DeleteParameter
+          Resource: arn:aws:ssm:${aws:region}:${aws:accountId}:parameter${self:custom.tokensPrefix}/*
 
-# The bundle is self-contained (Node built-ins only), so ship just that file.
+# The bundle is self-contained (the AWS SDK comes with the runtime), so ship just that file.
 package:
   patterns:
     - '!**'
     - dist/handler.mjs
 
 functions:
-  events:
+  slack:
     handler: dist/handler.handler
     events:
       - httpApi:
           path: /slack/events
           method: post
+      - httpApi:
+          path: /slack/install
+          method: get
+      - httpApi:
+          path: /slack/uninstall
+          method: get
