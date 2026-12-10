@@ -139,7 +139,7 @@ test('someone who signed up gets alerts quoting their message', async () => {
 
   assert.deepEqual(calls.map((call) => [call.method, call.auth]), [
     ['conversations.replies', 'Bearer xoxp-1'],
-    ['chat.postMessage', 'Bearer xoxp-bot'],
+    ['chat.postMessage', 'Bearer xoxb-bot'],
   ]);
   assert.equal(JSON.parse(calls[1]!.body).text, '<@U2> reacted :fire: to “Lunch at 1?”');
 });
