@@ -1,5 +1,5 @@
 import bolt from '@slack/bolt';
-import { shouldNotify, messageLink } from './filter.js';
+import { shouldNotify, alertMessage } from './filter.js';
 
 const { SLACK_BOT_TOKEN, SLACK_APP_TOKEN, SLACK_USER_ID } = process.env;
 if (!SLACK_BOT_TOKEN || !SLACK_APP_TOKEN || !SLACK_USER_ID) {
@@ -13,18 +13,7 @@ app.event('reaction_added', async ({ event, client, logger }) => {
   if (!shouldNotify(event, SLACK_USER_ID)) return;
   try {
     // Posting to a user ID lands in the app's DM, which Slack pushes to mobile.
-    await client.chat.postMessage({
-      channel: SLACK_USER_ID,
-      text: `<@${event.user}> reacted :${event.reaction}: to your message`,
-      blocks: [{
-        type: 'section',
-        text: {
-          type: 'mrkdwn',
-          text: `<@${event.user}> reacted :${event.reaction}: to <${messageLink(event.item)}|your message>`,
-        },
-      }],
-      unfurl_links: false,
-    });
+    await client.chat.postMessage(alertMessage(event, SLACK_USER_ID));
   } catch (err) {
     logger.error('Failed to send reaction alert', err);
   }
