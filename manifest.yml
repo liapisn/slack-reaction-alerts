@@ -24,6 +24,9 @@ settings:
   event_subscriptions:
     user_events:
       - reaction_added
+    # Lets the HTTP versions forget people who remove the app.
+    bot_events:
+      - tokens_revoked
   interactivity:
     is_enabled: false
   org_deploy_enabled: false

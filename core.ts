@@ -20,6 +20,18 @@ type MaybeReaction = {
 
 export type Env = Record<string, string | undefined>;
 
+// Where the HTTP versions keep who turned alerts on, with their user token. Someone with a
+// record gets alerts (with quotes); the static SLACK_USER_ID / SLACK_USER_TOKENS still work too.
+export interface TokenStore {
+  get(userId: string): Promise<{ token: string } | undefined>;
+  put(userId: string, token: string): Promise<void>;
+  delete(userId: string): Promise<void>;
+}
+
+// Slack member IDs; anything else is refused before it reaches a store key or SSM path.
+export const isMemberId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[A-Z0-9]+$/.test(id);
+
 // SLACK_USER_ID can list several people, comma-separated.
 export const parseUserIds = (value: string | undefined): string[] =>
   String(value || '').split(',').map((id) => id.trim()).filter(Boolean);
@@ -110,14 +122,14 @@ export const alertMessage = (event: ReactionEvent, message?: SlackMessage) => {
   };
 };
 
-async function postMessage(botToken: string, message: object) {
-  const res = await fetch('https://slack.com/api/chat.postMessage', {
+export async function callSlack(method: string, token: string, body: object = {}) {
+  const res = await fetch(`https://slack.com/api/${method}`, {
     method: 'POST',
     headers: {
-      authorization: `Bearer ${botToken}`,
+      authorization: `Bearer ${token}`,
       'content-type': 'application/json; charset=utf-8',
     },
-    body: JSON.stringify(message),
+    body: JSON.stringify(body),
   });
   return (await res.json()) as { ok: boolean; error?: string };
 }
@@ -128,16 +140,22 @@ export async function sendAlert(botToken: string, event: ReactionEvent, userToke
     ? await fetchMessage(userToken, event.item.channel, event.item.ts)
     : undefined;
   const alert = alertMessage(event, message);
-  let result = await postMessage(botToken, alert);
+  let result = await callSlack('chat.postMessage', botToken, alert);
   // Slack refuses an image block it can't render (e.g. a file the bot can't see): send without it.
   if (!result.ok && result.error === 'invalid_blocks') {
-    result = await postMessage(botToken, {
+    result = await callSlack('chat.postMessage', botToken, {
       ...alert,
       blocks: alert.blocks.filter((block) => (block as { type: string }).type !== 'image'),
     });
   }
   if (!result.ok) console.error('chat.postMessage failed:', result.error);
 }
+
+export const hmac = (secret: string, data: string) =>
+  crypto.createHmac('sha256', secret).update(data).digest('hex');
+
+export const safeEqual = (a: string, b: string) =>
+  a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 // Slack signs `v0:<timestamp>:<raw body>` with the app's signing secret.
 export function isFromSlack(
@@ -152,9 +170,7 @@ export function isFromSlack(
   const signature = headers.get('x-slack-signature') ?? '';
   // Written as !(<=) so a missing or non-numeric timestamp is rejected too.
   if (!(Math.abs(now - Number(ts)) <= 5 * 60)) return false;
-  const expected = 'v0=' + crypto.createHmac('sha256', secret).update(`v0:${ts}:${body}`).digest('hex');
-  return signature.length === expected.length
-    && crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  return safeEqual(signature, 'v0=' + hmac(secret, `v0:${ts}:${body}`));
 }
 
 // One Events API request, for the HTTP versions (Vercel and Lambda).
@@ -162,6 +178,7 @@ export async function handleSlackRequest(
   headers: Headers,
   body: string,
   env: Env,
+  store?: TokenStore,
 ): Promise<{ status: number; body: string }> {
   if (!isFromSlack(headers, body, env.SLACK_SIGNING_SECRET)) {
     return { status: 401, body: 'invalid signature' };
@@ -169,13 +186,33 @@ export async function handleSlackRequest(
   const payload = JSON.parse(body);
   // Slack accepts the challenge echoed back as plain text.
   if (payload.type === 'url_verification') return { status: 200, body: String(payload.challenge) };
+  // Sent when someone removes the app from their account: forget them. Safe to retry.
+  if (payload.event?.type === 'tokens_revoked') {
+    const revoked: unknown[] = payload.event.tokens?.oauth ?? [];
+    if (store) await Promise.all(revoked.filter(isMemberId).map((id) => store.delete(id)));
+    return { status: 200, body: 'ok' };
+  }
+
   // A retry means Slack didn't see our first reply in time; that attempt already sent the DM.
   if (headers.get('x-slack-retry-num')) return { status: 200, body: 'ok' };
 
   const event = payload.event as ReactionEvent;
-  if (shouldNotify(event, parseUserIds(env.SLACK_USER_ID))) {
-    const userToken = parseUserTokens(env.SLACK_USER_TOKENS)[event.item_user];
+  const author = event?.item_user;
+  const record = store && isMemberId(author) ? await lookup(store, author) : undefined;
+  const userIds = parseUserIds(env.SLACK_USER_ID).concat(record ? [author] : []);
+  if (shouldNotify(event, userIds)) {
+    const userToken = record?.token ?? parseUserTokens(env.SLACK_USER_TOKENS)[author];
     await sendAlert(env.SLACK_BOT_TOKEN ?? '', event, userToken);
   }
   return { status: 200, body: 'ok' };
+}
+
+// A store outage shouldn't stop alerts for people in the static list.
+async function lookup(store: TokenStore, userId: string) {
+  try {
+    return await store.get(userId);
+  } catch (e) {
+    console.error('Token store lookup failed:', e);
+    return undefined;
+  }
 }
