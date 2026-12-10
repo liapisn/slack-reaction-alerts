@@ -1,4 +1,5 @@
-# AWS Lambda: `npx serverless@3 deploy` (v3 needs no Serverless account; v4 does).
+# AWS Lambda: `bun run deploy:lambda` bundles lambda/handler.ts into dist/handler.mjs, then
+# runs Serverless Framework v3 (v3 needs no Serverless account; v4 does).
 service: slack-reaction-alerts
 
 frameworkVersion: '3'
@@ -18,17 +19,15 @@ provider:
     SLACK_BOT_TOKEN: ${env:SLACK_BOT_TOKEN}
     SLACK_USER_ID: ${env:SLACK_USER_ID}
 
-# The handler only uses Node built-ins, so ship just these files (no node_modules).
+# The bundle is self-contained (Node built-ins only), so ship just that file.
 package:
   patterns:
     - '!**'
-    - core.js
-    - lambda/**
-    - package.json
+    - dist/handler.mjs
 
 functions:
   events:
-    handler: lambda/handler.handler
+    handler: dist/handler.handler
     events:
       - httpApi:
           path: /slack/events

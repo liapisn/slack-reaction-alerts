@@ -1,11 +1,11 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { shouldNotify, messageLink, parseUserIds, isFromSlack, handleSlackRequest } from './core.js';
 
 const ME = 'U_ME';
 const item = { type: 'message', channel: 'C1', ts: '1700000000.123456' };
-const reaction = (user, itemUser, it = item) =>
+const reaction = (user: string, itemUser: string, it: { type: string } = item) =>
   ({ type: 'reaction_added', user, item_user: itemUser, item: it });
 
 test('notifies when someone else reacts to a listed user\'s message', () => {
@@ -29,9 +29,9 @@ test('builds the archive link', () => {
 });
 
 const secret = 'shh';
-const sign = (ts, body, key = secret) =>
+const sign = (ts: string, body: string, key = secret) =>
   'v0=' + crypto.createHmac('sha256', key).update(`v0:${ts}:${body}`).digest('hex');
-const headers = (ts, sig) =>
+const headers = (ts: string, sig: string) =>
   new Headers({ 'x-slack-request-timestamp': ts, 'x-slack-signature': sig });
 
 test('accepts only fresh requests signed with the secret', () => {
@@ -43,6 +43,9 @@ test('accepts only fresh requests signed with the secret', () => {
   assert.equal(isFromSlack(headers(ts, sig), body, 'wrong', 1700000010), false);
   assert.equal(isFromSlack(headers(ts, sig), body, secret, 1700001000), false);
   assert.equal(isFromSlack(new Headers({ 'x-slack-signature': sig }), body, secret, 1700000010), false);
+  // A missing secret must not validate a request signed with an empty key.
+  assert.equal(isFromSlack(headers(ts, sign(ts, body, '')), body, undefined, 1700000010), false);
+  assert.equal(isFromSlack(headers(ts, sign(ts, body, '')), body, '', 1700000010), false);
 });
 
 test('answers the URL check and rejects unsigned requests', async () => {

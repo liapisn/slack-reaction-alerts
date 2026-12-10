@@ -4,11 +4,13 @@ Slack never sends a push notification when someone reacts to your message. This 
 listens for `reaction_added` and DMs you "@Maria reacted :fire: to your message", which
 Slack *does* push to your phone.
 
-There are three ways to run it, all sharing the same logic in [`core.js`](core.js):
+Written in TypeScript and run with [Bun](https://bun.sh), which runs `.ts` directly: no
+build step locally. There are three ways to run it, all sharing the same logic in
+[`core.ts`](core.ts):
 
 | | Runs on | Needs | Best for |
 |---|---|---|---|
-| [Local](#1-local) | your machine (`npm start`) | nothing but Node 20+ | trying it out |
+| [Local](#1-local) | your machine (`bun start`) | Bun | trying it out |
 | [Vercel](#2-vercel) | a Vercel function | a Vercel account | always on, deploys on push |
 | [AWS Lambda](#3-aws-lambda) | Lambda + HTTP API | AWS credentials | always on, inside AWS |
 
@@ -38,14 +40,17 @@ It only runs while your machine is awake.
 3. Run it:
 
    ```bash
-   npm install
-   npm start
+   bun install
+   bun start
    ```
+
+   Bun loads `.env` by itself.
 
 ## 2. Vercel
 
-Slack calls `POST /api/slack/events` ([`api/slack/events.js`](api/slack/events.js)) for
-each reaction.
+Slack calls `POST /api/slack/events` ([`api/slack/events.ts`](api/slack/events.ts)) for
+each reaction. Vercel compiles the TypeScript itself and installs with Bun because of
+`bun.lock`.
 
 1. Import the repo in Vercel (**Add New → Project**). No build settings needed.
 2. **Settings → Environment Variables** (Production, mark them Sensitive):
@@ -60,14 +65,15 @@ won't verify: keep protection to preview deployments only.
 ## 3. AWS Lambda
 
 Slack calls `POST /slack/events` on an HTTP API in front of
-[`lambda/handler.js`](lambda/handler.js). Deployed with Serverless Framework v3
+[`lambda/handler.ts`](lambda/handler.ts). Lambda has no Bun runtime, so `bun build` bundles
+it into one Node file (`dist/handler.mjs`), deployed with Serverless Framework v3
 ([`serverless.yml`](serverless.yml)), which reads the secrets from your `.env`.
 
 1. Fill `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` and `SLACK_USER_ID` in `.env`.
 2. With AWS credentials in your shell:
 
    ```bash
-   npx serverless@3 deploy --region eu-north-1
+   bun run deploy:lambda --region eu-north-1
    ```
 
    (Any region works; the default is `us-east-1`.) It prints the endpoint.
@@ -102,9 +108,10 @@ the app from their account, and you take them off the list.
 
 ## Files
 
-- `core.js`: the filter, the DM, Slack signature checks, and the Events API handler.
-- `index.js`: local (Socket Mode, uses `@slack/bolt`).
-- `api/slack/events.js`: Vercel entry point.
-- `lambda/handler.js` + `serverless.yml`: Lambda entry point and deploy config.
+- `core.ts`: the filter, the DM, Slack signature checks, and the Events API handler.
+- `index.ts`: local (Socket Mode, uses `@slack/bolt`).
+- `api/slack/events.ts`: Vercel entry point.
+- `lambda/handler.ts` + `serverless.yml`: Lambda entry point and deploy config.
 - `manifest.yml`: the Slack app definition.
-- `npm test`: tests for `core.js` (run in GitHub Actions on every push).
+- `bun test` and `bun run typecheck`: run in GitHub Actions on every push, along with a
+  Lambda bundle build.
