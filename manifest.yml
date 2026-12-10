@@ -1,0 +1,26 @@
+display_information:
+  name: Reaction Alerts
+  description: DMs you when someone reacts to your messages, so you get a push notification.
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: true
+  bot_user:
+    display_name: Reaction Alerts
+    always_online: true
+oauth_config:
+  scopes:
+    user:
+      - reactions:read
+    bot:
+      - chat:write
+settings:
+  event_subscriptions:
+    user_events:
+      - reaction_added
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false
