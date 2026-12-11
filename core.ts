@@ -43,9 +43,16 @@ export const shouldNotify = (event: MaybeReaction, userIds: string[]): boolean =
   userIds.includes(event.item_user ?? '') &&
   event.user !== event.item_user;
 
-// Slack resolves this archive link to the message (ts without the dot).
-export const messageLink = ({ channel, ts }: { channel: string; ts: string }): string =>
-  `https://slack.com/archives/${channel}/p${ts.replace('.', '')}`;
+// A message permalink (ts without the dot). Pass the workspace's own URL: phones open those
+// in the Slack app, while slack.com/archives links open the browser. Thread replies also need
+// thread_ts and cid to open inside their thread.
+export const messageLink = (
+  { channel, ts }: { channel: string; ts: string },
+  workspaceUrl = 'https://slack.com/',
+  threadTs?: string,
+): string =>
+  `${workspaceUrl}archives/${channel}/p${ts.replace('.', '')}` +
+  (threadTs && threadTs !== ts ? `?thread_ts=${threadTs}&cid=${channel}` : '');
 
 // SLACK_USER_TOKENS maps people to their own user tokens: `U111=xoxp-…,U222=xoxp-…`.
 // Optional: with a token the DM quotes the message; without one it just links to it.
@@ -58,6 +65,7 @@ export const parseUserTokens = (value: string | undefined): Record<string, strin
 
 export interface SlackMessage {
   ts: string;
+  thread_ts?: string;
   text?: string;
   files?: { id: string; name?: string; mimetype?: string }[];
 }
@@ -102,10 +110,10 @@ export function describeMessage(message: SlackMessage | undefined) {
 
 // The DM to the message's author. Posting to a user ID lands in the app's DM, which Slack
 // pushes to mobile; `text` is what the notification shows.
-export const alertMessage = (event: ReactionEvent, message?: SlackMessage) => {
+export const alertMessage = (event: ReactionEvent, message?: SlackMessage, workspaceUrl?: string) => {
   const who = `<@${event.user}> reacted :${event.reaction}:`;
   const { quote, image, noun } = describeMessage(message);
-  const link = messageLink(event.item);
+  const link = messageLink(event.item, workspaceUrl, message?.thread_ts);
   const blocks: object[] = [{
     type: 'section',
     text: { type: 'mrkdwn', text: `${who} to <${link}|your ${noun}>` },
@@ -135,11 +143,22 @@ export async function callSlack(method: string, token: string, body: object = {}
 }
 
 // Sends the DM, quoting the message when the author's token is available.
+// The workspace's own URL, e.g. https://acme.slack.com/, from auth.test (no scope needed).
+// Cached for the life of the process; undefined (so slack.com links) if the call fails.
+let workspaceUrl: string | undefined;
+async function getWorkspaceUrl(botToken: string) {
+  if (!workspaceUrl) {
+    const result = (await callSlack('auth.test', botToken)) as { ok: boolean; url?: string };
+    if (result.ok && result.url) workspaceUrl = result.url.replace(/\/?$/, '/');
+  }
+  return workspaceUrl;
+}
+
 export async function sendAlert(botToken: string, event: ReactionEvent, userToken?: string) {
   const message = userToken
     ? await fetchMessage(userToken, event.item.channel, event.item.ts)
     : undefined;
-  const alert = alertMessage(event, message);
+  const alert = alertMessage(event, message, await getWorkspaceUrl(botToken));
   let result = await callSlack('chat.postMessage', botToken, alert);
   // Slack refuses an image block it can't render (e.g. a file the bot can't see): send without it.
   if (!result.ok && result.error === 'invalid_blocks') {

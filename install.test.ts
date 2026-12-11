@@ -127,6 +127,7 @@ test('someone who signed up gets alerts quoting their message', async () => {
   tokens.set('U1', 'xoxp-1');
   mockSlack({
     'conversations.replies': { ok: true, messages: [{ ts: '1.2', text: 'Lunch at 1?' }] },
+    'auth.test': { ok: true, url: 'https://acme.slack.com/' },
   });
   const { headers, body } = signed({
     type: 'event_callback',
@@ -137,11 +138,16 @@ test('someone who signed up gets alerts quoting their message', async () => {
   });
   await handleSlackRequest(headers, body, env, store);
 
-  assert.deepEqual(calls.map((call) => [call.method, call.auth]), [
+  // auth.test (for the workspace URL) is cached after the first call, so leave it out.
+  const slackCalls = calls.filter((call) => call.method !== 'auth.test');
+  assert.deepEqual(slackCalls.map((call) => [call.method, call.auth]), [
     ['conversations.replies', 'Bearer xoxp-1'],
     ['chat.postMessage', 'Bearer xoxb-bot'],
   ]);
-  assert.equal(JSON.parse(calls[1]!.body).text, '<@U2> reacted :fire: to “Lunch at 1?”');
+  const dm = JSON.parse(slackCalls[1]!.body);
+  assert.equal(dm.text, '<@U2> reacted :fire: to “Lunch at 1?”');
+  // Links on the workspace's own domain open the Slack app on phones.
+  assert.ok(dm.blocks[0].text.text.includes('<https://acme.slack.com/archives/C1/p12|'));
 });
 
 test('someone who never signed up gets nothing', async () => {

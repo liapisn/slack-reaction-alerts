@@ -27,8 +27,15 @@ test('parses a comma-separated user list', () => {
   assert.deepEqual(parseUserIds(undefined), []);
 });
 
-test('builds the archive link', () => {
+test('builds the archive link, on the workspace domain when known', () => {
   assert.equal(messageLink(item), 'https://slack.com/archives/C1/p1700000000123456');
+  assert.equal(messageLink(item, 'https://acme.slack.com/'),
+    'https://acme.slack.com/archives/C1/p1700000000123456');
+  // Thread replies open in their thread; a parent's own thread_ts adds nothing.
+  assert.equal(messageLink(item, 'https://acme.slack.com/', '1699999999.000100'),
+    'https://acme.slack.com/archives/C1/p1700000000123456?thread_ts=1699999999.000100&cid=C1');
+  assert.equal(messageLink(item, 'https://acme.slack.com/', item.ts),
+    'https://acme.slack.com/archives/C1/p1700000000123456');
 });
 
 const secret = 'shh';
